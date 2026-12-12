@@ -110,6 +110,8 @@ function loadSavedTokens() {
 
 // ── Token refresh schedule ──
 
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+
 function scheduleRefresh(expiresAt) {
   if (refreshTimer) clearTimeout(refreshTimer);
   if (!expiresAt) return;
@@ -124,6 +126,14 @@ function scheduleRefresh(expiresAt) {
     return;
   }
   
+  // setTimeout only accepts delays up to 2^31-1 ms (~24.8 days); larger values
+  // fire after 1 ms and caused an endless refresh loop with long-lived tokens.
+  if (delay > MAX_TIMEOUT_MS) {
+    log(`[AUTH] Token valid for ${Math.round(delay / 86400000)}d, re-checking in ${Math.round(MAX_TIMEOUT_MS / 86400000)}d`);
+    refreshTimer = setTimeout(() => scheduleRefresh(expiresAt), MAX_TIMEOUT_MS);
+    return;
+  }
+
   log(`[AUTH] Token refresh scheduled in ${Math.round(delay / 1000)}s`);
   refreshTimer = setTimeout(doRefresh, delay);
 }
