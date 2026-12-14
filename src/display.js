@@ -235,10 +235,15 @@ class DisplayController extends (require('events')) {
     this.mode = 'touchWake'; // temporarily allow blanking even in alwaysOn
     await this._screenOff();
     this.mode = prevMode;
+    // Remember that HA turned the screen off on purpose, so the alwaysOn
+    // tick in _evaluate() does not switch it back on 5 s later. Cleared by
+    // any wake (HA screen_on, touch/input).
+    if (this.screenOff) this.forcedOff = true;
     this.log('[DSP] forced OFF (' + reason + ')');
   }
 
   async wake(reason = 'input') {
+    this.forcedOff = false;
     if (!this.screenOff) { this.lastActivity = Date.now(); return; }
     if (this._switching) return;
     this._switching = true;
@@ -432,7 +437,7 @@ class DisplayController extends (require('events')) {
   // ── State machine ────────────────────────────────────────────────────
   _evaluate() {
     if (this.mode === 'alwaysOn') {
-      if (this.screenOff) this.wake('mode alwaysOn');
+      if (this.screenOff && !this.forcedOff) this.wake('mode alwaysOn');
       if (this.sleepTimer) { clearTimeout(this.sleepTimer); this.sleepTimer = null; }
       return;
     }
