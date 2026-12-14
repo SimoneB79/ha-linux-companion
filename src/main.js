@@ -1540,6 +1540,17 @@ function handleNotificationCommand(message, data) {
       }
       return true;
 
+    case 'command_reboot':
+    case 'command_shutdown': {
+      // Same as the overlay's Reboot/Shutdown buttons, via logind (needs
+      // polkit to allow it for this user). Short delay so the HTTP push
+      // reply still reaches HA.
+      const verb = cmd === 'command_reboot' ? 'reboot' : 'poweroff';
+      log('[Command] ' + verb);
+      setTimeout(() => runShell('systemctl ' + verb + ' 2>/dev/null || sudo -n ' + verb + ' 2>/dev/null'), 1500);
+      return true;
+    }
+
     case 'command_update_sensors':
       // Force immediate sensor update
       updateSensors();
