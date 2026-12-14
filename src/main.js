@@ -535,6 +535,17 @@ function loadDashboard() {
           'ha-sidebar { display: none !important; } ' +
           'hui-root { --sidebar-width: 0px !important; }'
         );
+        // insertCSS can't reach ha-sidebar inside HA's shadow DOM, so the
+        // rule above has no effect. With config.hideSidebar, use HA's own
+        // "always hide sidebar" mode instead (persisted in localStorage;
+        // the header's menu button still opens it).
+        if (config.hideSidebar === true) {
+          mainWindow.webContents.executeJavaScript(
+            '(function(){var n=0,t=setInterval(function(){var ha=document.querySelector("home-assistant");' +
+            'if(ha&&ha.hass){clearInterval(t);ha.dispatchEvent(new CustomEvent("hass-dock-sidebar",' +
+            '{detail:{dock:"always_hidden"},bubbles:true,composed:true}));}else if(++n>60)clearInterval(t);},500);})()'
+          ).catch(function() {});
+        }
 
         // Responsive compact layout for small panels (e.g. 7" 800x480).
         // webContents.insertCSS does NOT pierce HA shadow DOM, so we inject a
