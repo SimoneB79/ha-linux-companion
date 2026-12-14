@@ -1502,6 +1502,33 @@ function handleNotificationCommand(message, data) {
       }
       return true;
 
+    case 'command_media':
+      // data.media: 'next' | 'previous'. Steps every slideshow card
+      // (HACS ha-media-card, <media-card>) on the shown dashboard, the
+      // same way its arrow keys do. Cards live in nested shadow roots.
+      if ((d.media === 'next' || d.media === 'previous') && mainWindow && !mainWindow.isDestroyed()) {
+        const method = d.media === 'next' ? '_loadNext' : '_loadPrevious';
+        const js = `(() => {
+          const found = [];
+          const walk = (root) => {
+            for (const el of root.querySelectorAll('*')) {
+              if (el.tagName === 'MEDIA-CARD') found.push(el);
+              if (el.shadowRoot) walk(el.shadowRoot);
+            }
+          };
+          walk(document);
+          let n = 0;
+          for (const c of found) {
+            if (typeof c.${method} === 'function') { c._isManualNavigation = true; c.${method}(); n++; }
+          }
+          return n;
+        })()`;
+        mainWindow.webContents.executeJavaScript(js)
+          .then(n => log('[Command] media=' + d.media + ' (' + n + ' card(s))'))
+          .catch(e => log('[Command] media failed: ' + e.message));
+      }
+      return true;
+
     case 'command_update_sensors':
       // Force immediate sensor update
       updateSensors();
