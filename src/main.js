@@ -1478,6 +1478,30 @@ function handleNotificationCommand(message, data) {
       }
       return true;
 
+    case 'command_window':
+      // data.window: 'minimize' | 'restore'. A fullscreen window is taken
+      // out of fullscreen first (not persisted), as compositors won't
+      // minimize a fullscreen surface.
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (d.window === 'minimize') {
+          if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+          setTimeout(() => { if (!mainWindow.isDestroyed()) mainWindow.minimize(); }, 300);
+          log('[Command] window=minimize');
+        } else if (d.window === 'restore') {
+          mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+          // Wayland won't let a client un-minimize itself; ask the
+          // compositor via foreign-toplevel (wlrctl) when available.
+          if (process.env.WAYLAND_DISPLAY && fs.existsSync('/usr/bin/wlrctl')) {
+            runShell('wlrctl toplevel focus app_id:ha-linux-companion');
+          }
+          if (config.fullscreen !== false) mainWindow.setFullScreen(true);
+          log('[Command] window=restore');
+        }
+      }
+      return true;
+
     case 'command_update_sensors':
       // Force immediate sensor update
       updateSensors();
