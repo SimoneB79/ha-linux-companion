@@ -810,7 +810,10 @@ function startPushServer() {
         log('[PushNotify] Received: ' + title + ': ' + message);
 
         // Check if it's a command
-        if (handleNotificationCommand(message, data)) {
+        // HA's mobile_app push puts the command parameters (navigate,
+        // brightness, dnd, ...) under the nested `data` key, like the
+        // websocket path passes ev.data. Merge them so both paths work.
+        if (handleNotificationCommand(message, { ...data, ...(data.data || {}) })) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ status: 'command_executed' }));
           return;
