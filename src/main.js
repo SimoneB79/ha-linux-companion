@@ -1464,6 +1464,20 @@ function handleNotificationCommand(message, data) {
       }
       return true;
 
+    case 'command_fullscreen':
+      // data.fullscreen: 'turn_on' | 'turn_off' | 'toggle' (default toggle).
+      // Persisted like the overlay button so it survives a restart.
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        const fsWant = d.fullscreen === 'turn_on' ? true
+          : d.fullscreen === 'turn_off' ? false
+          : !mainWindow.isFullScreen();
+        mainWindow.setFullScreen(fsWant);
+        config.fullscreen = fsWant;
+        saveConfig(config);
+        log('[Command] fullscreen=' + fsWant);
+      }
+      return true;
+
     case 'command_update_sensors':
       // Force immediate sensor update
       updateSensors();
