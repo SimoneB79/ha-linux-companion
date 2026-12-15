@@ -313,39 +313,112 @@ async function getCpuTemperatureC() {
   return bestSysfs ? bestSysfs.temp : null;
 }
 
-// ── Case fan (Raspberry Pi gpio-fan overlay) ──
-// The kernel switches the fan by itself at the zone's "active" trip point; we
-// only read its state and move that switch-on temperature. Needs write access
-// to trip_point_0_temp (udev rule), and no-ops on hosts without such a fan.
-const FAN_TRIP = '/sys/class/thermal/thermal_zone0/trip_point_0';
+// ── Case fan (Raspberry Pi gpio-fan / pwm-gpio-fan overlay) ──
+// gpio-fan (on/off): the kernel switches it at the zone's "active" trip point;
+// we only move that temperature.
+// pwm-fan (4 speeds): the kernel's step_wise governor ramps past the per-trip
+// speed limits, so we pick the step ourselves and park its trip points at
+// FAN_TEMP_MAX, where it still takes over if this app hangs or dies.
+// Needs write access to trip_point_*_temp and cur_state (udev rule); no-op on
+// hosts without such a fan.
+const THERMAL_DIR = '/sys/class/thermal';
+const FAN_ZONE = THERMAL_DIR + '/thermal_zone0';
 const FAN_TEMP_MIN = 20; // effectively always on
 const FAN_TEMP_MAX = 80; // never allow "off": the SoC throttles at 80-85
+const FAN_TEMP_STEP = 5; // °C between two speed steps
+const FAN_TEMP_HYST = 5; // °C below a step before it is left again
+const readSys = f => fs.readFileSync(f, 'utf8').trim();
+let fanTimer = null;
 
-function readFanState() {
+function findFan() {
   try {
-    const base = '/sys/class/thermal';
-    for (const dev of fs.readdirSync(base)) {
+    for (const dev of fs.readdirSync(THERMAL_DIR)) {
       if (!dev.startsWith('cooling_device')) continue;
-      if (fs.readFileSync(path.join(base, dev, 'type'), 'utf8').trim() !== 'gpio-fan') continue;
-      return parseInt(fs.readFileSync(path.join(base, dev, 'cur_state'), 'utf8')) > 0;
+      const dir = path.join(THERMAL_DIR, dev);
+      const type = readSys(dir + '/type');
+      if (type === 'gpio-fan' || type === 'pwm-fan') {
+        return { dir, pwm: type === 'pwm-fan', max: Number(readSys(dir + '/max_state')) };
+      }
     }
   } catch (e) {}
   return null;
 }
 
-function setFanTemperature(celsius) {
-  const wanted = Math.round(Number(celsius));
-  if (!Number.isFinite(wanted)) { log('[Fan] invalid temperature: ' + celsius); return false; }
-  const temp = Math.max(FAN_TEMP_MIN, Math.min(FAN_TEMP_MAX, wanted));
+// Returns the fan speed in percent, or null without a fan
+function readFanSpeed() {
+  const fan = findFan();
+  if (!fan) return null;
   try {
-    // Never touch a "critical" trip (that's trip 0 without the fan overlay)
-    if (fs.readFileSync(FAN_TRIP + '_type', 'utf8').trim() !== 'active') return false;
-    fs.writeFileSync(FAN_TRIP + '_temp', String(temp * 1000));
-    log('[Fan] switch-on temperature=' + temp);
-    return temp;
+    if (!fan.pwm) return readSys(fan.dir + '/cur_state') === '0' ? 0 : 100;
+    for (const hw of fs.readdirSync('/sys/class/hwmon')) {
+      const hwDir = path.join('/sys/class/hwmon', hw);
+      if (readSys(hwDir + '/name') === 'pwmfan') return Math.round(Number(readSys(hwDir + '/pwm1')) / 2.55);
+    }
+  } catch (e) {}
+  return null;
+}
+
+// Speed step for a temperature; `current` adds the hysteresis
+function fanStepFor(temp, base, current, max) {
+  let step = 0;
+  for (let i = 1; i <= max; i++) {
+    const on = Math.min(base + (i - 1) * FAN_TEMP_STEP, FAN_TEMP_MAX);
+    if (temp >= on || (i <= current && temp > on - FAN_TEMP_HYST)) step = i;
+  }
+  return step;
+}
+
+// celsius: where step 1 starts (the others follow every FAN_TEMP_STEP).
+// level: minimum step that always runs (0 = automatic); hotter still goes faster.
+function setFan(celsius, level) {
+  const base = Math.round(Number(celsius));
+  const wanted = Math.round(Number(level || 0));
+  if (!Number.isFinite(base) || !Number.isFinite(wanted)) {
+    log('[Fan] invalid: temperature=' + celsius + ' level=' + level);
+    return null;
+  }
+  const fan = findFan();
+  if (!fan) return null;
+  const temperature = Math.max(FAN_TEMP_MIN, Math.min(FAN_TEMP_MAX, base));
+  const minStep = Math.max(0, Math.min(4, wanted));
+  try {
+    const trip = fan.pwm ? FAN_TEMP_MAX : (minStep > 0 ? FAN_TEMP_MIN : temperature);
+    for (const f of fs.readdirSync(FAN_ZONE)) {
+      const m = /^(trip_point_\d+)_type$/.exec(f);
+      // Only "active" trips belong to the fan; never touch the "critical" one
+      if (!m || readSys(`${FAN_ZONE}/${f}`) !== 'active') continue;
+      // Every write makes the governor restart the fan, so skip no-ops
+      const file = `${FAN_ZONE}/${m[1]}_temp`;
+      if (readSys(file) !== String(trip * 1000)) fs.writeFileSync(file, String(trip * 1000));
+    }
+    if (fanTimer) clearInterval(fanTimer);
+    fanTimer = null;
+    if (fan.pwm) {
+      let auto = 0;
+      const regulate = () => {
+        const temp = Number(readSys(FAN_ZONE + '/temp')) / 1000;
+        auto = fanStepFor(temp, temperature, auto, fan.max);
+        const step = Math.max(auto, Math.min(minStep, fan.max));
+        const current = Number(readSys(fan.dir + '/cur_state'));
+        // While the kernel's emergency cooling is active, only ever speed up
+        if (step === current || (step < current && temp > FAN_TEMP_MAX - FAN_TEMP_HYST)) return;
+        fs.writeFileSync(fan.dir + '/cur_state', String(step));
+        log('[Fan] step ' + current + ' -> ' + step + ' at ' + temp.toFixed(1) + ' °C');
+      };
+      regulate();
+      fanTimer = setInterval(() => {
+        try { regulate(); } catch (e) {
+          log('[Fan] regulation stopped: ' + e.message);
+          clearInterval(fanTimer);
+          fanTimer = null;
+        }
+      }, 3000);
+    }
+    log('[Fan] temperature=' + temperature + ' level=' + minStep);
+    return { temperature, level: minStep };
   } catch (e) {
     log('[Fan] failed: ' + e.message);
-    return false;
+    return null;
   }
 }
 
@@ -377,11 +450,15 @@ async function collectSensors() {
       }
     } catch (e) {}
 
-    const fanOn = readFanState();
-    if (fanOn !== null) {
+    const fanSpeed = readFanSpeed();
+    if (fanSpeed !== null) {
       sensors.push({
-        unique_id: 'fan_running', state: fanOn, type: 'binary_sensor',
+        unique_id: 'fan_running', state: fanSpeed > 0, type: 'binary_sensor',
         name: 'Fan', icon: 'mdi:fan', device_class: 'running',
+      });
+      sensors.push({
+        unique_id: 'fan_speed', state: fanSpeed, type: 'sensor',
+        name: 'Fan Speed', icon: 'mdi:fan', unit_of_measurement: '%',
       });
     }
 
@@ -1801,13 +1878,15 @@ function handleNotificationCommand(message, data) {
       return true;
 
     case 'command_fan': {
-      // data.temperature: switch-on temperature in °C (20 = always on).
+      // data.temperature: switch-on temperature in °C
+      // data.level: minimum speed step 1-4 that always runs (0 = automatic)
       // Persisted, as the kernel falls back to config.txt on every boot.
-      const fanTemp = setFanTemperature(d.temperature);
-      if (fanTemp !== false) {
-        config.fanTemperature = fanTemp;
+      const fan = setFan(d.temperature, d.level);
+      if (fan) {
+        config.fanTemperature = fan.temperature;
+        config.fanLevel = fan.level;
         saveConfig(config);
-        setTimeout(() => updateSensors(), 3000); // report the new fan state
+        setTimeout(() => updateSensors(), 5000); // report the new fan state
       }
       return true;
     }
@@ -2588,7 +2667,7 @@ app.whenReady().then(async () => {
   detectAudioBackend();
 
   // Re-apply the fan temperature chosen from HA (reset by every boot)
-  if (config.fanTemperature) setFanTemperature(config.fanTemperature);
+  if (config.fanTemperature) setFan(config.fanTemperature, config.fanLevel);
 
   // Start push notification server first (needed before device registration)
   startPushServer();
