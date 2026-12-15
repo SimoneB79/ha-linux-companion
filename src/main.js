@@ -538,6 +538,17 @@ function loadDashboard() {
           'ha-sidebar { display: none !important; } ' +
           'hui-root { --sidebar-width: 0px !important; }'
         );
+        // insertCSS can't reach ha-sidebar inside HA's shadow DOM, so the
+        // rule above has no effect. With config.hideSidebar, use HA's own
+        // "always hide sidebar" mode instead (persisted in localStorage;
+        // the header's menu button still opens it).
+        if (config.hideSidebar === true) {
+          mainWindow.webContents.executeJavaScript(
+            '(function(){var n=0,t=setInterval(function(){var ha=document.querySelector("home-assistant");' +
+            'if(ha&&ha.hass){clearInterval(t);ha.dispatchEvent(new CustomEvent("hass-dock-sidebar",' +
+            '{detail:{dock:"always_hidden"},bubbles:true,composed:true}));}else if(++n>60)clearInterval(t);},500);})()'
+          ).catch(function() {});
+        }
 
         // Responsive compact layout for small panels (e.g. 7" 800x480).
         // webContents.insertCSS does NOT pierce HA shadow DOM, so we inject a
@@ -813,7 +824,10 @@ function startPushServer() {
         log('[PushNotify] Received: ' + title + ': ' + message);
 
         // Check if it's a command
-        if (handleNotificationCommand(message, data)) {
+        // HA's mobile_app push puts the command parameters (navigate,
+        // brightness, dnd, ...) under the nested `data` key, like the
+        // websocket path passes ev.data. Merge them so both paths work.
+        if (handleNotificationCommand(message, { ...data, ...(data.data || {}) })) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ status: 'command_executed' }));
           return;
@@ -1467,6 +1481,82 @@ function handleNotificationCommand(message, data) {
         log('[Command] bluetooth ' + d.bluetooth);
       }
       return true;
+
+    case 'command_fullscreen':
+      // data.fullscreen: 'turn_on' | 'turn_off' | 'toggle' (default toggle).
+      // Persisted like the overlay button so it survives a restart.
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        const fsWant = d.fullscreen === 'turn_on' ? true
+          : d.fullscreen === 'turn_off' ? false
+          : !mainWindow.isFullScreen();
+        mainWindow.setFullScreen(fsWant);
+        config.fullscreen = fsWant;
+        saveConfig(config);
+        log('[Command] fullscreen=' + fsWant);
+      }
+      return true;
+
+    case 'command_window':
+      // data.window: 'minimize' | 'restore'. A fullscreen window is taken
+      // out of fullscreen first (not persisted), as compositors won't
+      // minimize a fullscreen surface.
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (d.window === 'minimize') {
+          if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+          setTimeout(() => { if (!mainWindow.isDestroyed()) mainWindow.minimize(); }, 300);
+          log('[Command] window=minimize');
+        } else if (d.window === 'restore') {
+          mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+          // Wayland won't let a client un-minimize itself; ask the
+          // compositor via foreign-toplevel (wlrctl) when available.
+          if (process.env.WAYLAND_DISPLAY && fs.existsSync('/usr/bin/wlrctl')) {
+            runShell('wlrctl toplevel focus app_id:ha-linux-companion');
+          }
+          if (config.fullscreen !== false) mainWindow.setFullScreen(true);
+          log('[Command] window=restore');
+        }
+      }
+      return true;
+
+    case 'command_media':
+      // data.media: 'next' | 'previous'. Steps every slideshow card
+      // (HACS ha-media-card, <media-card>) on the shown dashboard, the
+      // same way its arrow keys do. Cards live in nested shadow roots.
+      if ((d.media === 'next' || d.media === 'previous') && mainWindow && !mainWindow.isDestroyed()) {
+        const method = d.media === 'next' ? '_loadNext' : '_loadPrevious';
+        const js = `(() => {
+          const found = [];
+          const walk = (root) => {
+            for (const el of root.querySelectorAll('*')) {
+              if (el.tagName === 'MEDIA-CARD') found.push(el);
+              if (el.shadowRoot) walk(el.shadowRoot);
+            }
+          };
+          walk(document);
+          let n = 0;
+          for (const c of found) {
+            if (typeof c.${method} === 'function') { c._isManualNavigation = true; c.${method}(); n++; }
+          }
+          return n;
+        })()`;
+        mainWindow.webContents.executeJavaScript(js)
+          .then(n => log('[Command] media=' + d.media + ' (' + n + ' card(s))'))
+          .catch(e => log('[Command] media failed: ' + e.message));
+      }
+      return true;
+
+    case 'command_reboot':
+    case 'command_shutdown': {
+      // Same as the overlay's Reboot/Shutdown buttons, via logind (needs
+      // polkit to allow it for this user). Short delay so the HTTP push
+      // reply still reaches HA.
+      const verb = cmd === 'command_reboot' ? 'reboot' : 'poweroff';
+      log('[Command] ' + verb);
+      setTimeout(() => runShell('systemctl ' + verb + ' 2>/dev/null || sudo -n ' + verb + ' 2>/dev/null'), 1500);
+      return true;
+    }
 
     case 'command_update_sensors':
       // Force immediate sensor update
