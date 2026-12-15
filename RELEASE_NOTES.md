@@ -1,3 +1,10 @@
+## v4.5.1 — Small fixes (2026-12-15)
+
+### Fixed
+- ⚙ menu → Channels: the ✕ delete button did nothing (invalid selector, no click handler)
+- Push URL registration at startup: one request at a time, every 2 s for about the first 60 attempts and then every 60 s until HA accepts — if HA stayed down longer than 2 minutes at boot the push URL stayed stale until the next restart. A loopback URL is never registered
+- `update_registration` outcome is judged by HTTP status; a failed attempt is logged as FAILED (it was logged as "Updated") and the push token is no longer written to the log
+
 ## v4.5.0 — Push hardening + community fixes (2026-12-15)
 
 ### Fixed

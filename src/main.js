@@ -182,11 +182,17 @@ class HAClient {
         model: os.hostname(),
         os_version: os.release(),
       });
-      log('[PushNotify] Updated push_url: ' + pushUrl + ' → ' + JSON.stringify(result?.data));
       // FIX 30/11/2026 (Simone AI): webhook() non lancia eccezioni (ritorna null
       // su errore): il return deve riflettere l'esito REALE, altrimenti il
       // retry del chiamante non scatta mai.
-      return !!(result && result.data);
+      // FIX 15/12/2026 (v4.5.1): l'esito è lo stato HTTP (HA risponde 200 con
+      // body vuoto), un tentativo fallito non è più loggato come "Updated" e il
+      // push token non finisce nel log.
+      const ok = !!(result && result.status >= 200 && result.status < 300);
+      log(ok
+        ? '[PushNotify] Updated push_url: ' + pushUrl
+        : '[PushNotify] push_url update FAILED (' + (result ? 'HTTP ' + result.status : 'HA unreachable') + '), will retry');
+      return ok;
     } catch (e) {
       log('[PushNotify] Failed to update push_url: ' + e.message);
       return false;
@@ -2394,15 +2400,23 @@ app.whenReady().then(async () => {
       // l'app parte prima del container HA: il vecchio tentativo singolo
       // prendeva ECONNREFUSED e lasciava push_url stantio (porta morta) e
       // notifiche/comandi command_wg_* muti.
-      const waitForPushServer = setInterval(() => {
-        if (pushPort > 0 && haClient) {
-          const pushUrl = `http://${getLocalIP()}:${pushPort}/notify`;
-          Promise.resolve(haClient.updatePushUrl(pushUrl, pushToken))
-            .then((ok) => { if (ok) clearInterval(waitForPushServer); })
-            .catch(() => {});
-        }
-      }, 2000);
-      setTimeout(() => clearInterval(waitForPushServer), 120000);
+      // FIX 15/12/2026 (v4.5.1): un tentativo alla volta (l'interval a 2 s
+      // accavallava richieste ancora pendenti), fase rapida ogni 2 s per
+      // ~60 tentativi e poi fase lenta ogni 60 s finché HA non accetta: se HA
+      // resta giù più di 2 min al boot la push_url restava stantia. Non
+      // registra mai un URL loopback (rete ancora giù).
+      let pushRegTries = 0;
+      const registerPushUrl = () => {
+        if (!(pushPort > 0 && haClient)) { setTimeout(registerPushUrl, 1000); return; }
+        const ip = getLocalIP();
+        if (ip === '127.0.0.1') { setTimeout(registerPushUrl, 2000); return; } // network not up yet
+        pushRegTries++;
+        const retryIn = pushRegTries < 60 ? 2000 : 60000;
+        Promise.resolve(haClient.updatePushUrl(`http://${ip}:${pushPort}/notify`, pushToken))
+          .then((ok) => { if (!ok) setTimeout(registerPushUrl, retryIn); })
+          .catch(() => setTimeout(registerPushUrl, retryIn));
+      };
+      registerPushUrl();
       
       // Start HA connection health monitor
       startHealthCheck();

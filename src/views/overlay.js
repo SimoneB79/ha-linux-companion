@@ -650,7 +650,7 @@
     channelsList.querySelectorAll('[data-field="enabled"]').forEach(function(btn) { btn.addEventListener('click', function() { btn.classList.toggle('on'); ipc('updateChannel', btn.dataset.channel, { enabled: btn.classList.contains('on') }); }); });
     channelsList.querySelectorAll('[data-field="sound"]').forEach(function(sel) { sel.addEventListener('change', function() { ipc('updateChannel', sel.dataset.channel, { sound: sel.value }); ipc('playNotificationSound', sel.value); }); });
     channelsList.querySelectorAll('[data-field="priority"]').forEach(function(sel) { sel.addEventListener('change', function() { ipc('updateChannel', sel.dataset.channel, { priority: sel.value }); }); });
-    channelsList.querySelectorAll('[data-delete-channel"]').forEach(function(btn) { btn.addEventListener('click', function() { ipc('deleteChannel', btn.dataset.deleteChannel).then(function() { loadAndRenderChannels(); }); }); });
+    channelsList.querySelectorAll('[data-delete-channel]').forEach(function(btn) { btn.addEventListener('click', function() { ipc('deleteChannel', btn.dataset.deleteChannel).then(function() { loadAndRenderChannels(); }); }); });
   }
   function loadAndRenderChannels() { ipc('getChannels').then(renderChannels); }
   window.__haChannels = { refresh: loadAndRenderChannels };
