@@ -183,7 +183,10 @@ class HAClient {
         os_version: os.release(),
       });
       log('[PushNotify] Updated push_url: ' + pushUrl + ' → ' + JSON.stringify(result?.data));
-      return true;
+      // FIX 30/11/2026 (Simone AI): webhook() non lancia eccezioni (ritorna null
+      // su errore): il return deve riflettere l'esito REALE, altrimenti il
+      // retry del chiamante non scatta mai.
+      return !!(result && result.data);
     } catch (e) {
       log('[PushNotify] Failed to update push_url: ' + e.message);
       return false;
@@ -1407,7 +1410,11 @@ function handleNotificationCommand(message, data) {
       // Remote-assistance tunnel toggle (mini-PC Andrea). Guarded: harmless
       // no-op on hosts without ws-wg installed, so the same main.js ships
       // everywhere (Andrea no longer needs a local fork).
-      const wgAction = (d.command === 'command_wg_up') ? 'up' : 'down';
+      // FIX 30/11/2026 (Simone AI): wgAction deve derivare dal messaggio matchato
+      // (cmd), non da d.command: l'automazione invia SOLO message, quindi con
+      // d.command assente WG-UP finiva sempre in 'down' (switch invertito: ON
+      // avrebbe chiuso il tunnel!).
+      const wgAction = (cmd === 'command_wg_up') ? 'up' : 'down';
       if (fs.existsSync('/usr/local/bin/ws-wg')) {
         runShell('sudo /usr/local/bin/ws-wg ' + wgAction);
         log('[Command] wg_' + wgAction);
@@ -2287,14 +2294,19 @@ app.whenReady().then(async () => {
       log('[AUTH] Session restored, token active');
 
       // Wait for push server to be ready, then update push_url
+      // FIX 30/11/2026 (Simone AI): RETRY finche' l'update non riesce. Al boot
+      // l'app parte prima del container HA: il vecchio tentativo singolo
+      // prendeva ECONNREFUSED e lasciava push_url stantio (porta morta) e
+      // notifiche/comandi command_wg_* muti.
       const waitForPushServer = setInterval(() => {
         if (pushPort > 0 && haClient) {
-          clearInterval(waitForPushServer);
           const pushUrl = `http://${getLocalIP()}:${pushPort}/notify`;
-          haClient.updatePushUrl(pushUrl, pushToken);
+          Promise.resolve(haClient.updatePushUrl(pushUrl, pushToken))
+            .then((ok) => { if (ok) clearInterval(waitForPushServer); })
+            .catch(() => {});
         }
-      }, 500);
-      setTimeout(() => clearInterval(waitForPushServer), 10000);
+      }, 2000);
+      setTimeout(() => clearInterval(waitForPushServer), 120000);
       
       // Start HA connection health monitor
       startHealthCheck();
