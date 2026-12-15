@@ -204,9 +204,27 @@ let haClient = null;
 
 // ── Sensors ──
 const LOG_FILE = path.join(os.homedir(), '.config', 'ha-linux-companion', 'app.log');
+// app.log is rotated to app.log.1 (one previous log kept) above LOG_MAX_BYTES.
+const LOG_MAX_BYTES = 10 * 1024 * 1024;
+const LOG_CHECK_MS = 60 * 1000;
+let logSizeCheckedAt = 0;
+function rotateLogIfNeeded() {
+  // Size is checked at most once a minute; log() opens the file per line, so
+  // a rename never leaves a dangling handle behind.
+  const now = Date.now();
+  if (now - logSizeCheckedAt < LOG_CHECK_MS) return;
+  logSizeCheckedAt = now;
+  try {
+    if (fs.existsSync(LOG_FILE) && fs.statSync(LOG_FILE).size > LOG_MAX_BYTES) {
+      fs.renameSync(LOG_FILE, LOG_FILE + '.1');
+    }
+  } catch (e) { /* logging must never break the app */ }
+}
+
 function log(msg) {
   const ts = new Date().toISOString();
   const line = `[${ts}] ${msg}\n`;
+  rotateLogIfNeeded();
   fs.appendFileSync(LOG_FILE, line);
   console.log(line.trim());
 }

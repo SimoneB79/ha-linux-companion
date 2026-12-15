@@ -1,3 +1,8 @@
+## v4.5.2 — Log rotation (2026-12-15)
+
+### Fixed
+- `app.log` is rotated to `app.log.1` (one previous log kept) once it exceeds 10 MB. It used to grow without limit — 30 MB on a panel after two months
+
 ## v4.5.1 — Small fixes (2026-12-15)
 
 ### Fixed
