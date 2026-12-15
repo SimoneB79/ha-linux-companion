@@ -313,6 +313,42 @@ async function getCpuTemperatureC() {
   return bestSysfs ? bestSysfs.temp : null;
 }
 
+// ── Case fan (Raspberry Pi gpio-fan overlay) ──
+// The kernel switches the fan by itself at the zone's "active" trip point; we
+// only read its state and move that switch-on temperature. Needs write access
+// to trip_point_0_temp (udev rule), and no-ops on hosts without such a fan.
+const FAN_TRIP = '/sys/class/thermal/thermal_zone0/trip_point_0';
+const FAN_TEMP_MIN = 20; // effectively always on
+const FAN_TEMP_MAX = 80; // never allow "off": the SoC throttles at 80-85
+
+function readFanState() {
+  try {
+    const base = '/sys/class/thermal';
+    for (const dev of fs.readdirSync(base)) {
+      if (!dev.startsWith('cooling_device')) continue;
+      if (fs.readFileSync(path.join(base, dev, 'type'), 'utf8').trim() !== 'gpio-fan') continue;
+      return parseInt(fs.readFileSync(path.join(base, dev, 'cur_state'), 'utf8')) > 0;
+    }
+  } catch (e) {}
+  return null;
+}
+
+function setFanTemperature(celsius) {
+  const wanted = Math.round(Number(celsius));
+  if (!Number.isFinite(wanted)) { log('[Fan] invalid temperature: ' + celsius); return false; }
+  const temp = Math.max(FAN_TEMP_MIN, Math.min(FAN_TEMP_MAX, wanted));
+  try {
+    // Never touch a "critical" trip (that's trip 0 without the fan overlay)
+    if (fs.readFileSync(FAN_TRIP + '_type', 'utf8').trim() !== 'active') return false;
+    fs.writeFileSync(FAN_TRIP + '_temp', String(temp * 1000));
+    log('[Fan] switch-on temperature=' + temp);
+    return temp;
+  } catch (e) {
+    log('[Fan] failed: ' + e.message);
+    return false;
+  }
+}
+
 async function collectSensors() {
   const sensors = [];
 
@@ -340,6 +376,14 @@ async function collectSensors() {
         });
       }
     } catch (e) {}
+
+    const fanOn = readFanState();
+    if (fanOn !== null) {
+      sensors.push({
+        unique_id: 'fan_running', state: fanOn, type: 'binary_sensor',
+        name: 'Fan', icon: 'mdi:fan', device_class: 'running',
+      });
+    }
 
     // CPU Usage
     try {
@@ -1756,6 +1800,18 @@ function handleNotificationCommand(message, data) {
       performUpdate(updater.sanitizeTag(d.tag), 'ha');
       return true;
 
+    case 'command_fan': {
+      // data.temperature: switch-on temperature in °C (20 = always on).
+      // Persisted, as the kernel falls back to config.txt on every boot.
+      const fanTemp = setFanTemperature(d.temperature);
+      if (fanTemp !== false) {
+        config.fanTemperature = fanTemp;
+        saveConfig(config);
+        setTimeout(() => updateSensors(), 3000); // report the new fan state
+      }
+      return true;
+    }
+
     case 'command_update_sensors':
       // Force immediate sensor update
       updateSensors();
@@ -2530,6 +2586,9 @@ app.whenReady().then(async () => {
 
   // Detect audio backend for notification sounds
   detectAudioBackend();
+
+  // Re-apply the fan temperature chosen from HA (reset by every boot)
+  if (config.fanTemperature) setFanTemperature(config.fanTemperature);
 
   // Start push notification server first (needed before device registration)
   startPushServer();
