@@ -112,9 +112,19 @@ Stored in `~/.config/ha-linux-companion/config.json`:
   "deviceId": "...",
   "webhookId": "...",
   "registered": true,
-  "fullscreen": true
+  "fullscreen": true,
+  "hideSidebar": false
 }
 ```
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `fullscreen` | `true` | Start in kiosk fullscreen (any value other than `false`) |
+| `hideSidebar` | `false` | Hide the HA sidebar for good using HA's own "always hidden" dock mode. The header's menu button still opens it |
+
+### Push endpoint security
+
+The built-in push server listens on `0.0.0.0` (random port) and can run commands, including `command_reboot` and `command_shutdown`. Every request **must** carry the push token that Home Assistant stores in the device registration; requests with a missing or wrong token are rejected with `403` and nothing is executed. The token is regenerated at every app start and pushed to HA automatically.
 
 ## Notifications
 
@@ -185,6 +195,14 @@ Control the panel remotely from any Home Assistant automation by sending command
 | `command_reload_dashboard` | Reload dashboard | — |
 | `command_set_wallpaper` | Set background image | `url: "https://..."` |
 | `command_set_theme` | Set HA theme | `theme: "theme_name"` |
+| `command_wg_up` / `command_wg_down` | Remote-assistance tunnel on/off (`/usr/local/bin/ws-wg`, no-op if absent) | — |
+| `command_fullscreen` | Fullscreen on/off/toggle, persisted | `fullscreen: "turn_on" \| "turn_off" \| "toggle"` |
+| `command_window` | Minimize / restore the app window | `window: "minimize" \| "restore"` |
+| `command_media` | Next / previous on every slideshow card (`<media-card>`) on the dashboard | `media: "next" \| "previous"` |
+| `command_reboot` | Reboot the device (logind, or `sudo -n`) | — |
+| `command_shutdown` | Power off the device (logind, or `sudo -n`) | — |
+
+Command parameters go under `data`, both over websocket and over the HTTP push endpoint.
 
 Example — turn off display at night:
 ```yaml

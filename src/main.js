@@ -812,8 +812,14 @@ function startPushServer() {
       try {
         const data = JSON.parse(body);
 
-        // Validate push token if HA sends it
-        if (data.push_token && data.push_token !== pushToken) {
+        // Push token is REQUIRED: the server listens on 0.0.0.0 and can run
+        // commands (reboot, shutdown, ...). HA always sends it in the push
+        // body (mobile_app notify → registration app_data.push_token), so a
+        // missing or wrong token means the sender is not our HA instance —
+        // e.g. HA still holds the previous boot's token until updatePushUrl
+        // succeeds. Nothing is executed in that case.
+        if (data.push_token !== pushToken) {
+          log('[PushNotify] Rejected (missing or invalid push_token)');
           res.writeHead(403, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'invalid push token' }));
           return;

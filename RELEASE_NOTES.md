@@ -1,3 +1,18 @@
+## v4.5.0 — Push hardening + community fixes (2026-12-15)
+
+### Fixed
+- Endless token refresh loop with long-lived tokens: `setTimeout` overflows above ~24.8 days and fired after 1 ms, refreshing the token ~1000×/s (high CPU, GBs of log). Long delays now re-check after ~25 days
+- Parameterised commands (`navigate`, `dnd`, `brightness`, …) received over the HTTP push endpoint did nothing: the nested `data` key is now merged, same as the websocket path
+- `command_screen_off` in `alwaysOn` mode was undone 5 s later by the display tick: a forced-off screen now stays off until a wake (HA `command_screen_on`, touch/input)
+- Push server now **requires** the push token on every request (missing/wrong token → 403, nothing executed). HA always sends it
+- Push commands local fixes (30/11): `command_wg_up` acted as "down" when only `message` was sent; the push_url is now re-registered at boot until HA accepts it
+
+### New
+- Notify commands: `command_fullscreen`, `command_window`, `command_media`, `command_reboot`, `command_shutdown`
+- Opt-in `config.hideSidebar`: hides the HA sidebar via HA's own dock mode
+
+Credits: yetiteam1972 (PR #7)
+
 ## v4.4.3 — Startup update check in log (2026-11-16)
 
 - 15s after boot the app logs one line: "[Updater] up to date (vX)" or "[Updater] UPDATE AVAILABLE: vX (current vY)" — remote log monitoring immediately shows a lagging panel.
