@@ -816,7 +816,9 @@ function loadDashboard() {
     authInjected = true;
 
     const token = auth.getAccessToken() || config.token;
-    const expires = Date.now() + 86400000;
+    // Use the token's real expiry: with a fixed 24h the page considers a
+    // long-lived token expired after a day and can no longer reconnect.
+    const expires = Math.max(config.tokenExpires || 0, Date.now() + 86400000);
     const injectCode = [
       '(function() {',
       '  var tokens = {',
@@ -1403,6 +1405,53 @@ function startHealthCheck() {
   log('[Health] Monitor started (interval: ' + (haConnected ? '60s' : '10s') + ')');
 }
 
+// After an outage, wait for the loaded HA page to reconnect by itself. A full
+// reload restarts the whole panel (slideshow, scroll position, cameras), so a
+// single missed ping must not trigger one. An error page, the login page or a
+// frontend that stays disconnected still gets reloaded.
+const DASHBOARD_RECOVERY_TIMEOUT = 45000;
+let dashboardRecovering = false;
+
+async function recoverDashboard() {
+  if (dashboardRecovering) return;
+  dashboardRecovering = true;
+  // The ping exposes half-open sockets the page still believes are connected
+  const probe = `(async () => {
+    const el = document.querySelector('home-assistant');
+    const conn = el && el.hass && el.hass.connection;
+    if (!conn) return 'nopage';
+    if (!conn.connected) return 'waiting';
+    const ok = await Promise.race([
+      conn.ping().then(() => true, () => false),
+      new Promise((res) => setTimeout(() => res(false), 5000)),
+    ]);
+    if (ok) return 'ok';
+    conn.reconnect(true);
+    return 'waiting';
+  })()`;
+  try {
+    const deadline = Date.now() + DASHBOARD_RECOVERY_TIMEOUT;
+    let state = 'waiting';
+    while (Date.now() < deadline) {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      state = await Promise.race([
+        mainWindow.webContents.executeJavaScript(probe, true).catch(() => 'nopage'),
+        new Promise((res) => setTimeout(() => res('hung'), 10000)),
+      ]);
+      if (state === 'ok') {
+        log('[Health] Dashboard reconnected without reload');
+        return;
+      }
+      await new Promise((res) => setTimeout(res, 3000));
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    log('[Health] Dashboard did not reconnect (' + state + '), reloading');
+    loadDashboard();
+  } finally {
+    dashboardRecovering = false;
+  }
+}
+
 async function healthCheckTick() {
   const reachable = await haIsReachable();
   if (reachable && !haConnected) {
@@ -1434,10 +1483,8 @@ async function healthCheckTick() {
       startSensorUpdates();
     }
     
-    // Reload dashboard in Electron
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      loadDashboard();
-    }
+    // HA's frontend reconnects on its own; reload only if it can't
+    recoverDashboard();
     
     // Reconnect WebSocket notifications
     if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
