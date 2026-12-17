@@ -243,12 +243,14 @@ data:
 
 Example — update the companion from a Home Assistant script:
 ```yaml
-action: notify.mobile_app_pannello
+action: notify.send_message
+target:
+  entity_id: notify.pannello
 data:
   message: command_app_update
 ```
 
-`command_app_update` does what the ⚙ menu's update button does (an optional `tag` under `data` pins the version). The progress shows in the **Update State** sensor; on kiosk hosts the state ends in `restart_required`.
+`command_app_update` does what the ⚙ menu's update button does (an optional `tag` under `data` pins the version). The progress shows in the **Update State** sensor; on kiosk hosts the state ends in `restart_required`. On HA 2026.12 the companion's notify target is an entity (`notify.pannello`, action `notify.send_message` with `entity_id`); older versions expose the legacy service `notify.mobile_app_pannello`.
 
 ## Architecture
 
