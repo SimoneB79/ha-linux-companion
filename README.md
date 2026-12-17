@@ -90,18 +90,20 @@ Tap the ⚙ gear icon (top-right of dashboard) to access:
 
 ## Sensors Published to HA
 
-| Sensor | Type | Unit |
-|--------|------|------|
-| CPU Temperature | sensor | °C |
-| CPU Usage | sensor | % |
-| RAM Usage | sensor | % |
-| RAM Free | sensor | MB |
-| Disk Usage | sensor | % |
-| System Uptime | sensor | — |
-| IP Address | sensor | — |
-| Display State | binary_sensor | on/off |
-| Update State | sensor | state + attributes (see below) |
-| Update Available | binary_sensor | on/off |
+| Sensor | Type | Unit | Icon |
+|--------|------|------|------|
+| CPU Temperature | sensor | °C | `mdi:thermometer` |
+| CPU Usage | sensor | % | `mdi:cpu-64-bit` |
+| RAM Usage | sensor | % | `mdi:memory` |
+| RAM Free | sensor | MB | `mdi:memory` |
+| Disk Usage | sensor | % | `mdi:harddisk` |
+| System Uptime | sensor | — | `mdi:clock` |
+| IP Address | sensor | — | `mdi:ip-network` |
+| Display State | binary_sensor | on/off | `mdi:monitor` |
+| Update State | sensor | state + attributes (see below) | `mdi:package-up` |
+| Update Available | binary_sensor | on/off | `mdi:update` |
+
+The icon is sent with every state update: without it Home Assistant falls back to `mdi:cellphone`.
 
 ### App update status in Home Assistant
 
@@ -145,10 +147,12 @@ Real-time push notifications from Home Assistant, displayed as toast overlays on
 
 ### Sending notifications
 
-Use the standard `notify.mobile_app_<device_name>` service:
+Use the companion's notify entity: the action `notify.send_message` with `entity_id` (older HA versions expose the legacy service `notify.mobile_app_<device_name>`):
 
 ```yaml
-service: notify.mobile_app_pannello
+action: notify.send_message
+target:
+  entity_id: notify.pannello
 data:
   title: "🔔 Alert"
   message: "Front door opened!"
@@ -217,7 +221,7 @@ Control the panel remotely from any Home Assistant automation by sending command
 | `command_app_update_check` | Check the latest GitHub tag and refresh the update entities | — |
 | `command_app_update` | Download and install an update from GitHub, then restart (manual restart on kiosk hosts) | `tag: "v4.5.3"` (optional, default: latest) |
 
-Command parameters go under `data`, both over websocket and over the HTTP push endpoint.
+Command parameters go under `data`, both over websocket and over the HTTP push endpoint. On HA 2024.8 and later the companion's notify target is an entity (`notify.pannello` here): call the action `notify.send_message` with `entity_id`. Older versions expose the legacy service `notify.mobile_app_pannello`.
 
 Example — turn off display at night:
 ```yaml
@@ -227,14 +231,18 @@ automation:
       - platform: time
         at: "23:00:00"
     action:
-      - service: notify.mobile_app_pannello
+      - action: notify.send_message
+        target:
+          entity_id: notify.pannello
         data:
           message: command_screen_off
 ```
 
 Example — dim brightness in the evening:
 ```yaml
-service: notify.mobile_app_pannello
+action: notify.send_message
+target:
+  entity_id: notify.pannello
 data:
   message: command_screen_brightness_level
   data:

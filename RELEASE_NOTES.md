@@ -6,6 +6,9 @@
 - Periodic update check every `updateCheckHours` hours (default 6, `0` disables it), in addition to the check 15 s after boot
 - `src/updater.js` reports the update stages through an optional progress callback; unit tests for its pure helpers in `test/updater.test.js` (`node test/updater.test.js`)
 
+### Fixed
+- The icons of the companion's entities in HA: every state update sent without `icon` made `mobile_app` fall back to its default (`mdi:cellphone`), so no sensor ever showed its own icon. The icon now travels with each state update.
+
 ## v4.5.2 — Log rotation (2026-12-15)
 
 ### Fixed

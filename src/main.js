@@ -171,11 +171,14 @@ class HAClient {
       log('[Sensors] Registration completed once (' + sensors.length + ' sensors)');
     }
 
-    // Then update states (strip registration-only fields). The attributes
-    // are kept when a sensor carries them: mobile_app accepts "attributes"
-    // in update_sensor_states too (used by update_state).
+    // Then update states (strip registration-only fields). The icon must
+    // travel with every state update: mobile_app fills in its default
+    // (mdi:cellphone) when the key is missing and the entity reapplies it,
+    // which is why no sensor ever showed its own icon. The attributes are
+    // kept too when a sensor carries them (used by update_state).
     const states = sensors.map(s => {
       const st = { unique_id: s.unique_id, state: s.state, type: s.type };
+      if (s.icon) st.icon = s.icon;
       if (s.attributes && typeof s.attributes === 'object') st.attributes = s.attributes;
       return st;
     });
