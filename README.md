@@ -31,6 +31,7 @@ See [Release Notes](RELEASE_NOTES.md).
 ## Features
 
 - **Self-update from the panel** (v4.4.0): the ⚙ menu checks the latest GitHub tag and can download, install and restart the app on its own — no SSH required
+- **Update status in HA** (v4.5.3): the device exposes the **Update State** sensor and the **Update Available** binary sensor; `command_app_update` installs the latest tag from an automation or script
 
 - 🔐 **Login** — Username/password + 2FA/MFA, or long-lived token
 - 🔑 **Persistent sessions** — OAuth2 token management with proactive refresh, survives reboots
@@ -99,6 +100,17 @@ Tap the ⚙ gear icon (top-right of dashboard) to access:
 | System Uptime | sensor | — |
 | IP Address | sensor | — |
 | Display State | binary_sensor | on/off |
+| Update State | sensor | state + attributes (see below) |
+| Update Available | binary_sensor | on/off |
+
+### App update status in Home Assistant
+
+Two entities on the companion's device report the self-updater:
+
+- **Update State** (`sensor`): `unknown` before the first check, then `up_to_date`, `available`, `downloading`, `installing`, `restart_required` (kiosk hosts need a manual restart), `restarting` or `error`. Attributes: `installed_version`, `latest_version`, `release_url`, `last_check`, `source` (`boot`, `schedule`, `menu`, `ha`), `started_at`, `error`, `restart_mode` (`manual`, `systemd`, `auto`).
+- **Update Available** (`binary_sensor`, device class `update`): on when a newer GitHub tag exists.
+
+The app checks the latest tag 15 s after boot and then every `updateCheckHours` hours (default 6).
 
 ## Configuration
 
@@ -121,6 +133,7 @@ Stored in `~/.config/ha-linux-companion/config.json`:
 |-----|---------|-------------|
 | `fullscreen` | `true` | Start in kiosk fullscreen (any value other than `false`) |
 | `hideSidebar` | `false` | Hide the HA sidebar for good using HA's own "always hidden" dock mode. The header's menu button still opens it |
+| `updateCheckHours` | `6` | Hours between automatic update checks (the first one runs 15 s after boot). `0` disables the periodic check |
 
 ### Push endpoint security
 
@@ -201,6 +214,8 @@ Control the panel remotely from any Home Assistant automation by sending command
 | `command_media` | Next / previous on every slideshow card (`<media-card>`) on the dashboard | `media: "next" \| "previous"` |
 | `command_reboot` | Reboot the device (logind, or `sudo -n`) | — |
 | `command_shutdown` | Power off the device (logind, or `sudo -n`) | — |
+| `command_app_update_check` | Check the latest GitHub tag and refresh the update entities | — |
+| `command_app_update` | Download and install an update from GitHub, then restart (manual restart on kiosk hosts) | `tag: "v4.5.3"` (optional, default: latest) |
 
 Command parameters go under `data`, both over websocket and over the HTTP push endpoint.
 
@@ -225,6 +240,15 @@ data:
   data:
     brightness: 30
 ```
+
+Example — update the companion from a Home Assistant script:
+```yaml
+action: notify.mobile_app_pannello
+data:
+  message: command_app_update
+```
+
+`command_app_update` does what the ⚙ menu's update button does (an optional `tag` under `data` pins the version). The progress shows in the **Update State** sensor; on kiosk hosts the state ends in `restart_required`.
 
 ## Architecture
 

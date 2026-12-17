@@ -28,6 +28,19 @@ let config = null;
 let displayCtrl = null;
 let blankWindow = null;
 
+// ── App update status (published to HA, see updater.statusSensors) ──
+const updateStatus = {
+  state: 'unknown',   // one of updater.UPDATE_STATES
+  latest: null,       // { tag, name, url }
+  lastCheck: null,    // ISO timestamp
+  source: null,       // boot | schedule | menu | ha
+  startedAt: null,    // ISO timestamp of the running update attempt
+  error: null,
+  busy: false,        // an update is being downloaded or installed
+};
+let updateStatePushTimer = null;
+let updateCheckTimer = null;
+
 // Use auth module for config management
 function loadConfig() { return auth.loadConfig(); }
 function saveConfig(data) { return auth.saveConfig(data); }
@@ -158,9 +171,20 @@ class HAClient {
       log('[Sensors] Registration completed once (' + sensors.length + ' sensors)');
     }
 
-    // Then update states (strip registration-only fields)
-    const states = sensors.map(s => ({ unique_id: s.unique_id, state: s.state, type: s.type }));
-    await this.webhook('update_sensor_states', states);
+    // Then update states (strip registration-only fields). The attributes
+    // are kept when a sensor carries them: mobile_app accepts "attributes"
+    // in update_sensor_states too (used by update_state).
+    const states = sensors.map(s => {
+      const st = { unique_id: s.unique_id, state: s.state, type: s.type };
+      if (s.attributes && typeof s.attributes === 'object') st.attributes = s.attributes;
+      return st;
+    });
+    const res = await this.webhook('update_sensor_states', states);
+    // HA answers 200 with a per-sensor result: log the rejected ones
+    if (res && res.data && typeof res.data === 'object' && !Array.isArray(res.data)) {
+      const bad = Object.keys(res.data).filter(k => res.data[k] && res.data[k].success === false);
+      if (bad.length) log('[Sensors] rejected by HA: ' + bad.map(k => k + ' ' + JSON.stringify(res.data[k].error || {})).join('; '));
+    }
   }
 
   // Update push_url for an existing registration
@@ -368,6 +392,9 @@ async function collectSensors() {
 
     // NOTE: display state sensor is pushed at the top of collectSensors (TouchSense)
 
+    // App update status (self-updater): update_state sensor +
+    // update_available binary_sensor on the companion's HA device
+    try { sensors.push(...updater.statusSensors(updateStatus, APP_VERSION)); } catch (_) {}
 
   } catch (err) {
     log('Sensor error: ' + err.message);
@@ -413,6 +440,136 @@ function stopSensorUpdates() {
   if (sensorInterval) {
     clearInterval(sensorInterval);
     sensorInterval = null;
+  }
+}
+
+// ── App update status → Home Assistant ────────────────────────────────
+// updateStatus feeds two entities (updater.statusSensors): the sensor
+// update_state and the binary_sensor update_available. Every change is
+// pushed at once (debounced), in addition to the 60 s sensor cycle.
+function setUpdateStatus(patch) {
+  Object.assign(updateStatus, patch);
+  scheduleUpdateStatePush();
+}
+
+function scheduleUpdateStatePush() {
+  if (updateStatePushTimer) clearTimeout(updateStatePushTimer);
+  updateStatePushTimer = setTimeout(() => {
+    updateStatePushTimer = null;
+    if (haClient && haClient.webhookId) updateSensors().catch(() => {});
+  }, 400);
+}
+
+// One line on the panel, same toast as the post-update confirmation.
+function showPanelToast(message, priority) {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      const js = "try{window.__haToast&&window.__haToast.show({title:'HA Companion',message:" + JSON.stringify(String(message)) + ",priority:" + JSON.stringify(priority || 'default') + ",duration:8000})}catch(e){}; true";
+      mainWindow.webContents.executeJavaScript(js).catch(() => {});
+    }
+  } catch (_) {}
+}
+
+// Check the latest GitHub tag and refresh the update entities in HA.
+// Returns { latest, error } so callers (the ⚙ menu) can reuse the result.
+async function checkForUpdates(source) {
+  try {
+    const l = await updater.fetchLatestStable();
+    if (!l || !l.tag) throw new Error('no tag in GitHub response');
+    const next = updater.statusAfterCheck(updateStatus, APP_VERSION, l);
+    updateStatus.latest = next.latest;
+    updateStatus.lastCheck = next.lastCheck;
+    updateStatus.error = null;
+    updateStatus.source = source;
+    updateStatus.state = next.state;
+    if (updateStatus.state === 'available') {
+      log('[Updater] UPDATE AVAILABLE: ' + l.tag + ' (current v' + APP_VERSION + ') — gear menu → Aggiornamenti, or HA command_app_update');
+    } else if (updateStatus.state === 'restart_required') {
+      log('[Updater] update applied, waiting for the panel to be restarted (latest ' + l.tag + ', running v' + APP_VERSION + ')');
+    } else {
+      log('[Updater] up to date (v' + APP_VERSION + ')');
+    }
+    scheduleUpdateStatePush();
+    return { latest: l, error: null };
+  } catch (e) {
+    // A failed check (GitHub unreachable) keeps the last known state.
+    log('[Updater] check failed: ' + e.message);
+    updateStatus.error = 'check failed: ' + e.message;
+    updateStatus.source = source;
+    scheduleUpdateStatePush();
+    return { latest: null, error: e.message };
+  }
+}
+
+function scheduleUpdateChecks() {
+  if (updateCheckTimer) clearInterval(updateCheckTimer);
+  const hours = parseInt(config && config.updateCheckHours !== undefined ? config.updateCheckHours : 6, 10);
+  if (!(hours > 0)) { log('[Updater] periodic check disabled (updateCheckHours=' + hours + ')'); return; }
+  updateCheckTimer = setInterval(() => { checkForUpdates('schedule'); }, hours * 3600 * 1000);
+  log('[Updater] periodic check every ' + hours + ' h');
+}
+
+// Download + install an update and restart. Shared by the ⚙ menu (IPC
+// apply-update) and by the HA command command_app_update.
+async function performUpdate(tag, source) {
+  if (updateStatus.busy) return { error: 'update already in progress', current: APP_VERSION };
+  try {
+    updateStatus.busy = true;
+    updateStatus.source = source;
+    updateStatus.error = null;
+    updateStatus.startedAt = new Date().toISOString();
+    const target = tag || ((await updater.fetchLatestStable()) || {}).tag;
+    if (!target) throw new Error('no tag available');
+    const info = updater.tagInfo(target);
+    updateStatus.latest = info;
+    updateStatus.lastCheck = updateStatus.startedAt;
+    if (!updater.isNewer(target, APP_VERSION)) {
+      updateStatus.busy = false;
+      updateStatus.startedAt = null;
+      setUpdateStatus({ state: 'up_to_date' });
+      log('[Updater] already up to date (v' + APP_VERSION + ')');
+      return { error: 'already up to date', current: APP_VERSION };
+    }
+    log('[Updater] applying ' + target + ' (' + source + ')');
+    setUpdateStatus({ state: 'downloading' });
+    showPanelToast('⬇ Aggiornamento a ' + info.tag + ' in corso…');
+    const result = await updater.applyUpdate(target, undefined, log, (stage) => {
+      setUpdateStatus({ state: stage });
+    });
+    // Remember the update for the post-restart confirmation toast
+    try {
+      fs.writeFileSync(path.join(CONFIG_DIR, 'update-applied.json'), JSON.stringify({ tag: target, at: Date.now() }));
+    } catch (_) {}
+    // Restart strategy:
+    // - cage kiosk (COMPANION_KIOSK=1): app.relaunch would die with the
+    //   compositor — tell the owner to restart the panel manually
+    // - systemd service (INVOCATION_ID set): exit(1), Restart=on-failure
+    //   brings the unit back. app.relaunch children get killed by the cgroup
+    //   cleanup when the main exits, and exit(0) is not a failure — the panel
+    //   stayed dead after the update (verified on Renato 16/11)
+    // - standalone run: relaunch ourselves
+    const restart = updater.restartMode();
+    updateStatus.busy = false;
+    setUpdateStatus({ state: restart === 'manual' ? 'restart_required' : 'restarting' });
+    if (haClient && haClient.webhookId) updateSensors().catch(() => {});
+    if (restart === 'manual') {
+      showPanelToast('✓ Aggiornato a ' + info.tag + ' — riavvia il pannello', 'success');
+    } else if (restart === 'systemd') {
+      log('[Updater] exiting for systemd restart in 1.2s');
+      setTimeout(() => { app.exit(1); }, 1200);
+    } else {
+      log('[Updater] relaunch in 1.2s');
+      setTimeout(() => { app.relaunch(); app.exit(0); }, 1200);
+    }
+    result.restart = restart;
+    return result;
+  } catch (e) {
+    log('[Updater] failed: ' + e.message);
+    updateStatus.busy = false;
+    updateStatus.startedAt = null;
+    setUpdateStatus({ state: 'error', error: e.message });
+    showPanelToast('✕ Aggiornamento non riuscito: ' + e.message, 'high');
+    return { error: e.message };
   }
 }
 
@@ -758,19 +915,12 @@ function loadDashboard() {
         } catch (_) {}
 
         // One-shot silent update check at startup: one log line tells remote
-        // monitoring whether this panel is current or behind.
+        // monitoring whether this panel is current or behind, and refreshes
+        // the update entities in HA. Then a periodic check (updateCheckHours).
         if (!global.__updateChecked) {
           global.__updateChecked = true;
-          setTimeout(async () => {
-            try {
-              const l = await updater.fetchLatestStable();
-              if (l && updater.isNewer(l.tag, APP_VERSION)) {
-                log('[Updater] UPDATE AVAILABLE: ' + l.tag + ' (current v' + APP_VERSION + ') — gear menu → Aggiornamenti');
-              } else {
-                log('[Updater] up to date (v' + APP_VERSION + ')');
-              }
-            } catch (_) {}
-          }, 15000);
+          setTimeout(() => { checkForUpdates('boot'); }, 15000);
+          scheduleUpdateChecks();
         }
       });
       mainWindow.webContents.reload();
@@ -1588,6 +1738,21 @@ function handleNotificationCommand(message, data) {
       return true;
     }
 
+    case 'command_app_update_check':
+      // Refresh the update entities in HA (sensor update_state +
+      // binary_sensor update_available)
+      log('[Command] app_update_check from HA');
+      checkForUpdates('ha');
+      return true;
+
+    case 'command_app_update':
+      // Install an update from GitHub, same path as the ⚙ menu. Fire and
+      // forget: the HTTP push reply goes back at once and the progress is
+      // reported through update_state. Optional data.tag pins the version.
+      log('[Command] app_update' + (d.tag ? ' ' + d.tag : ' (latest)') + ' from HA');
+      performUpdate(updater.sanitizeTag(d.tag), 'ha');
+      return true;
+
     case 'command_update_sensors':
       // Force immediate sensor update
       updateSensors();
@@ -2108,11 +2273,13 @@ ipcMain.handle('check-updates', async () => {
   try {
     const current = APP_VERSION;
     // Latest comes from git TAGS: several versions shipped tag-only
-    // (v4.2.x-v4.3.x) and /releases would report a stale v4.1.4.
-    const latest = await updater.fetchLatestStable();
+    // (v4.2.x-v4.3.x) and /releases would report a stale v4.1.4. The same
+    // check keeps the HA update entities in sync with what the menu shows.
+    const r = await checkForUpdates('menu');
+    if (!r.latest) return { error: r.error || 'check failed' };
     return {
       current,
-      latestStable: latest ? { tag: latest.tag, name: latest.name, url: latest.url } : null,
+      latestStable: { tag: r.latest.tag, name: r.latest.name, url: r.latest.url },
       latestDev: null,
       canAutoUpdate: true,
     };
@@ -2122,40 +2289,9 @@ ipcMain.handle('check-updates', async () => {
 });
 
 ipcMain.handle('apply-update', async (_e, tag) => {
-  try {
-    const target = tag || ((await updater.fetchLatestStable()) || {}).tag;
-    if (!target) return { error: 'no tag available' };
-    if (!updater.isNewer(target, APP_VERSION)) return { error: 'already up to date', current: APP_VERSION };
-    log('[Updater] applying ' + target);
-    const result = await updater.applyUpdate(target, undefined, log);
-    // Remember the update for the post-restart confirmation toast
-    try {
-      fs.writeFileSync(path.join(CONFIG_DIR, 'update-applied.json'), JSON.stringify({ tag: target, at: Date.now() }));
-    } catch (_) {}
-    // Restart strategy:
-    // - cage kiosk (COMPANION_KIOSK=1): app.relaunch would die with the
-    //   compositor — tell the owner to restart the panel manually
-    // - systemd service (INVOCATION_ID set): exit(1), Restart=on-failure
-    //   brings the unit back. app.relaunch children get killed by the cgroup
-    //   cleanup when the main exits, and exit(0) is not a failure — the panel
-    //   stayed dead after the update (verified on Renato 16/11)
-    // - standalone run: relaunch ourselves
-    if (process.env.COMPANION_KIOSK === '1') {
-      result.restart = 'manual';
-    } else if (process.env.INVOCATION_ID) {
-      result.restart = 'systemd';
-      log('[Updater] exiting for systemd restart in 1.2s');
-      setTimeout(() => { app.exit(1); }, 1200);
-    } else {
-      result.restart = 'auto';
-      log('[Updater] relaunch in 1.2s');
-      setTimeout(() => { app.relaunch(); app.exit(0); }, 1200);
-    }
-    return result;
-  } catch (e) {
-    log('[Updater] failed: ' + e.message);
-    return { error: e.message };
-  }
+  // Shared with the HA command command_app_update (restart strategy,
+  // status for HA and confirmation toast are all in performUpdate).
+  return performUpdate(tag, 'menu');
 });
 
 // ── Night Schedule ──

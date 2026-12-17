@@ -1,3 +1,11 @@
+## v4.5.3 — Update status and remote update from Home Assistant (2026-12-17)
+
+### New
+- Two entities on the companion's HA device: **Update State** (`sensor`: `unknown`, `up_to_date`, `available`, `downloading`, `installing`, `restart_required`, `restarting`, `error`, with the attributes `installed_version`, `latest_version`, `release_url`, `last_check`, `source`, `started_at`, `error`, `restart_mode`) and **Update Available** (`binary_sensor`, device class `update`)
+- Notify commands `command_app_update_check` (refresh the two entities) and `command_app_update` (optional `tag`, default: latest tag): installs from GitHub exactly like the ⚙ menu and restarts; on kiosk hosts (`COMPANION_KIOSK=1`) the state ends in `restart_required` and the panel asks for a manual restart
+- Periodic update check every `updateCheckHours` hours (default 6, `0` disables it), in addition to the check 15 s after boot
+- `src/updater.js` reports the update stages through an optional progress callback; unit tests for its pure helpers in `test/updater.test.js` (`node test/updater.test.js`)
+
 ## v4.5.2 — Log rotation (2026-12-15)
 
 ### Fixed
