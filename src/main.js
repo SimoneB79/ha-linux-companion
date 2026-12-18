@@ -1872,11 +1872,18 @@ function handleNotificationCommand(message, data) {
       return true;
 
     case 'command_media':
-      // data.media: 'next' | 'previous'. Steps every slideshow card
-      // (HACS ha-media-card, <media-card>) on the shown dashboard, the
-      // same way its arrow keys do. Cards live in nested shadow roots.
-      if ((d.media === 'next' || d.media === 'previous') && mainWindow && !mainWindow.isDestroyed()) {
-        const method = d.media === 'next' ? '_loadNext' : '_loadPrevious';
+      // data.media: 'next' | 'previous' | 'pause' | 'play'. Acts on every
+      // slideshow card (HACS ha-media-card, <media-card>) on the shown
+      // dashboard, the same way its arrow keys and pause button do. Cards
+      // live in nested shadow roots. pause/play only change cards that are
+      // not already in that state, so repeating a command is harmless.
+      if (['next', 'previous', 'pause', 'play'].includes(d.media) && mainWindow && !mainWindow.isDestroyed()) {
+        const act = {
+          next: "if (typeof c._loadNext === 'function') { c._isManualNavigation = true; c._loadNext(); n++; }",
+          previous: "if (typeof c._loadPrevious === 'function') { c._isManualNavigation = true; c._loadPrevious(); n++; }",
+          pause: "if (!c._isPaused && typeof c._setPauseState === 'function') { c._setPauseState(true); c._pauseTimer(); n++; }",
+          play: "if (c._isPaused && typeof c._setPauseState === 'function') { c._setPauseState(false); c._resumeTimer(); n++; }",
+        }[d.media];
         const js = `(() => {
           const found = [];
           const walk = (root) => {
@@ -1887,9 +1894,7 @@ function handleNotificationCommand(message, data) {
           };
           walk(document);
           let n = 0;
-          for (const c of found) {
-            if (typeof c.${method} === 'function') { c._isManualNavigation = true; c.${method}(); n++; }
-          }
+          for (const c of found) { ${act} }
           return n;
         })()`;
         mainWindow.webContents.executeJavaScript(js)
