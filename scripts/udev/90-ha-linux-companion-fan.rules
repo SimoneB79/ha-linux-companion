@@ -1,0 +1,6 @@
+# HA Linux Companion: let group "gpio" drive the case fan (command_fan).
+# Installed by install.sh on Raspberry Pi hosts; harmless without a fan.
+# Switch points ("active" trips only, never "critical") of the CPU zone:
+SUBSYSTEM=="thermal", KERNEL=="thermal_zone0", RUN+="/usr/local/sbin/ha-linux-companion-fan-access /sys%p"
+# Speed step of the 4-speed pwm-gpio-fan driver:
+SUBSYSTEM=="thermal", KERNEL=="cooling_device*", ATTR{type}=="pwm-fan", RUN+="/usr/bin/chgrp gpio /sys%p/cur_state", RUN+="/usr/bin/chmod g+w /sys%p/cur_state"

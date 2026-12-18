@@ -215,7 +215,8 @@ Control the panel remotely from any Home Assistant automation by sending command
 | `command_wg_up` / `command_wg_down` | Remote-assistance tunnel on/off (`/usr/local/bin/ws-wg`, no-op if absent) | — |
 | `command_fullscreen` | Fullscreen on/off/toggle, persisted | `fullscreen: "turn_on" \| "turn_off" \| "toggle"` |
 | `command_window` | Minimize / restore the app window | `window: "minimize" \| "restore"` |
-| `command_media` | Next / previous on every slideshow card (`<media-card>`) on the dashboard | `media: "next" \| "previous"` |
+| `command_media` | Next / previous / pause / play on every slideshow card (`<media-card>`) on the dashboard (see note below) | `media: "next" \| "previous" \| "pause" \| "play"` |
+| `command_fan` | Case fan: temperature where speed step 1 starts, and a minimum step that always runs; persisted (needs sysfs access, see [Case fan](#case-fan-raspberry-pi)) | `temperature: 20-80`, `level: 0-4` (0 = automatic) |
 | `command_reboot` | Reboot the device (logind, or `sudo -n`) | — |
 | `command_shutdown` | Power off the device (logind, or `sudo -n`) | — |
 | `command_app_update_check` | Check the latest GitHub tag and refresh the update entities | — |
@@ -259,6 +260,38 @@ data:
 ```
 
 `command_app_update` does what the ⚙ menu's update button does (an optional `tag` under `data` pins the version). The progress shows in the **Update State** sensor; on kiosk hosts the state ends in `restart_required`. On HA 2026.12 the companion's notify target is an entity (`notify.pannello`, action `notify.send_message` with `entity_id`); older versions expose the legacy service `notify.mobile_app_pannello`.
+
+### Slideshow pause / play
+
+`command_media` with `pause` / `play` calls internals of [ha-media-card](https://github.com/markaggar/ha-media-card) (`_isPaused`, `_setPauseState`, `_pauseTimer`, `_resumeTimer`). The command checks that they exist and does nothing otherwise, but a card update may rename them and stop pause / play from working; `next` / `previous` are not affected.
+
+### Case fan (Raspberry Pi)
+
+`command_fan` drives a fan set up with the `gpio-fan` (on/off) or `pwm-gpio-fan` (4 speeds) overlay, and the app publishes the **Fan** and **Fan Speed** sensors for it. The kernel keeps the fan's files in sysfs root-only, so the app needs write access to the "active" `trip_point_*_temp` files of `thermal_zone0` and, for the 4-speed fan, to the cooling device's `cur_state`. Without it the command does nothing and `app.log` shows `[Fan] failed: EACCES`.
+
+`install.sh` sets this up on Raspberry Pi: it installs the udev rule `scripts/udev/90-ha-linux-companion-fan.rules` with its helper, which give the files to group `gpio`, and adds the desktop user to that group. For a manual install:
+
+```bash
+sudo install -m 0755 scripts/udev/ha-linux-companion-fan-access /usr/local/sbin/
+sudo install -m 0644 scripts/udev/90-ha-linux-companion-fan.rules /etc/udev/rules.d/
+sudo usermod -aG gpio "$USER"
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=thermal --action=change
+```
+
+Log out and back in (or reboot) so the new group applies. The "critical" trip point is never made writable, and the app never sets a trip above 80 °C, so the kernel still cools the SoC if the app stops.
+
+Example — fan from 50 °C, at least step 1:
+```yaml
+action: notify.send_message
+target:
+  entity_id: notify.pannello
+data:
+  message: command_fan
+  data:
+    temperature: 50
+    level: 1
+```
 
 ## Architecture
 

@@ -417,7 +417,8 @@ function setFan(celsius, level) {
     log('[Fan] temperature=' + temperature + ' level=' + minStep);
     return { temperature, level: minStep };
   } catch (e) {
-    log('[Fan] failed: ' + e.message);
+    log('[Fan] failed: ' + e.message + (e.code === 'EACCES'
+      ? ' (no write access to the fan in sysfs: see "Case fan" in the README)' : ''));
     return null;
   }
 }

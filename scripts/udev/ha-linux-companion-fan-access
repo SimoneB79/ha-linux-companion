@@ -1,0 +1,11 @@
+#!/bin/sh
+# Called by udev with the thermal zone's sysfs directory: give group "gpio"
+# write access to the "active" trip temperatures, never the "critical" one.
+# Does nothing unless a gpio-fan or pwm-fan cooling device exists.
+grep -qxE 'gpio-fan|pwm-fan' /sys/class/thermal/cooling_device*/type 2>/dev/null || exit 0
+for t in "$1"/trip_point_*_type; do
+  [ "$(cat "$t")" = active ] || continue
+  f="${t%_type}_temp"
+  chgrp gpio "$f" && chmod g+w "$f"
+done
+exit 0
