@@ -218,6 +218,18 @@ if [ -f "${INSTALL_DIR}/scripts/${APP_NAME}.service" ]; then
   echo "  Enable with: sudo systemctl enable --now ${APP_NAME}"
 fi
 
+# ── Case fan access (Raspberry Pi) ──
+# command_fan writes the fan's trip points and speed step in sysfs, which are
+# root-only by default. A udev rule hands them to group "gpio".
+if [ "${HA_COMPANION_PROFILE}" = "raspi" ] && getent group gpio >/dev/null; then
+  install -m 0755 "${INSTALL_DIR}/scripts/udev/${APP_NAME}-fan-access" /usr/local/sbin/
+  install -m 0644 "${INSTALL_DIR}/scripts/udev/90-${APP_NAME}-fan.rules" /etc/udev/rules.d/
+  usermod -aG gpio "${TARGET_USER}"
+  udevadm control --reload-rules
+  udevadm trigger --subsystem-match=thermal --action=change
+  echo "  Fan control: udev rule installed, ${TARGET_USER} added to group gpio"
+fi
+
 # ── Done ──
 echo ""
 echo -e "${GREEN}✓ HA Linux Companion installed!${NC}"
