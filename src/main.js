@@ -2795,6 +2795,16 @@ app.whenReady().then(async () => {
         webPreferences: { contextIsolation: true, nodeIntegration: false },
       });
       blankWindow.setFullScreen(true);
+      // Wayland (labwc): an unfocusable window is not granted real fullscreen
+      // and gets clipped to the work area, leaving the panel's height of the
+      // dashboard visible at the bottom. Force the full display size again.
+      const cover = () => {
+        if (!blankWindow || blankWindow.isDestroyed()) return;
+        const b = blankWindow.getBounds();
+        if (b.width < width || b.height < height) blankWindow.setBounds({ x: 0, y: 0, width, height });
+      };
+      setTimeout(cover, 300);
+      setTimeout(cover, 1500);
       blankWindow.loadURL('data:text/html,<html><body style="margin:0;background:%23000;overflow:hidden;cursor:none"></body></html>');
       blankWindow.on('closed', () => { blankWindow = null; });
       log('[DSP] blank overlay shown');
