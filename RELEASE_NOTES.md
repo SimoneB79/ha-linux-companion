@@ -1,3 +1,14 @@
+## v4.6.0 — Fan control, slideshow pause/play, smarter dashboard recovery (2026-12-20)
+
+### New (community PR #8 by @yetiteam1972)
+- **Case fan control** (`command_fan`): sets where speed step 1 starts (`temperature`, 20–80 °C) and a minimum step that always runs (`level`, 0 = automatic) for the `gpio-fan` / `pwm-gpio-fan` overlays; values persist in the config and are re-applied at boot. On PWM fans the app regulates the steps itself (base +5 °C per step, 5 °C hysteresis; kernel trips parked at a safe 80 °C, "critical" never touched) and publishes the **Fan** / **Fan Speed** sensors
+- Fan sysfs access out of the box: `scripts/udev/` rule + helper give the fan files to group `gpio` (`install.sh` installs them on the raspi profile and adds the desktop user to the group); README "Case fan" section, and an `EACCES` failure now points to it
+- **Slideshow pause/play**: `command_media` also accepts `pause` and `play` (ha-media-card internals, guarded — no-op if absent; second identical command is a no-op)
+
+### Improved
+- Dashboard recovery: a WebSocket blip no longer reloads the dashboard — probe → reconnect → reload only as a last resort
+- The blank screen-off overlay now covers the whole screen on Wayland instead of leaving the bottom strip visible
+
 ## v4.5.3 — Update status and remote update from Home Assistant (2026-12-17)
 
 ### New
