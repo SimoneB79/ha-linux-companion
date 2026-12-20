@@ -313,6 +313,116 @@ async function getCpuTemperatureC() {
   return bestSysfs ? bestSysfs.temp : null;
 }
 
+// ── Case fan (Raspberry Pi gpio-fan / pwm-gpio-fan overlay) ──
+// gpio-fan (on/off): the kernel switches it at the zone's "active" trip point;
+// we only move that temperature.
+// pwm-fan (4 speeds): the kernel's step_wise governor ramps past the per-trip
+// speed limits, so we pick the step ourselves and park its trip points at
+// FAN_TEMP_MAX, where it still takes over if this app hangs or dies.
+// Needs write access to trip_point_*_temp and cur_state (udev rule); no-op on
+// hosts without such a fan.
+const THERMAL_DIR = '/sys/class/thermal';
+const FAN_ZONE = THERMAL_DIR + '/thermal_zone0';
+const FAN_TEMP_MIN = 20; // effectively always on
+const FAN_TEMP_MAX = 80; // never allow "off": the SoC throttles at 80-85
+const FAN_TEMP_STEP = 5; // °C between two speed steps
+const FAN_TEMP_HYST = 5; // °C below a step before it is left again
+const readSys = f => fs.readFileSync(f, 'utf8').trim();
+let fanTimer = null;
+
+function findFan() {
+  try {
+    for (const dev of fs.readdirSync(THERMAL_DIR)) {
+      if (!dev.startsWith('cooling_device')) continue;
+      const dir = path.join(THERMAL_DIR, dev);
+      const type = readSys(dir + '/type');
+      if (type === 'gpio-fan' || type === 'pwm-fan') {
+        return { dir, pwm: type === 'pwm-fan', max: Number(readSys(dir + '/max_state')) };
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+
+// Returns the fan speed in percent, or null without a fan
+function readFanSpeed() {
+  const fan = findFan();
+  if (!fan) return null;
+  try {
+    if (!fan.pwm) return readSys(fan.dir + '/cur_state') === '0' ? 0 : 100;
+    for (const hw of fs.readdirSync('/sys/class/hwmon')) {
+      const hwDir = path.join('/sys/class/hwmon', hw);
+      if (readSys(hwDir + '/name') === 'pwmfan') return Math.round(Number(readSys(hwDir + '/pwm1')) / 2.55);
+    }
+  } catch (e) {}
+  return null;
+}
+
+// Speed step for a temperature; `current` adds the hysteresis
+function fanStepFor(temp, base, current, max) {
+  let step = 0;
+  for (let i = 1; i <= max; i++) {
+    const on = Math.min(base + (i - 1) * FAN_TEMP_STEP, FAN_TEMP_MAX);
+    if (temp >= on || (i <= current && temp > on - FAN_TEMP_HYST)) step = i;
+  }
+  return step;
+}
+
+// celsius: where step 1 starts (the others follow every FAN_TEMP_STEP).
+// level: minimum step that always runs (0 = automatic); hotter still goes faster.
+function setFan(celsius, level) {
+  const base = Math.round(Number(celsius));
+  const wanted = Math.round(Number(level || 0));
+  if (!Number.isFinite(base) || !Number.isFinite(wanted)) {
+    log('[Fan] invalid: temperature=' + celsius + ' level=' + level);
+    return null;
+  }
+  const fan = findFan();
+  if (!fan) return null;
+  const temperature = Math.max(FAN_TEMP_MIN, Math.min(FAN_TEMP_MAX, base));
+  const minStep = Math.max(0, Math.min(4, wanted));
+  try {
+    const trip = fan.pwm ? FAN_TEMP_MAX : (minStep > 0 ? FAN_TEMP_MIN : temperature);
+    for (const f of fs.readdirSync(FAN_ZONE)) {
+      const m = /^(trip_point_\d+)_type$/.exec(f);
+      // Only "active" trips belong to the fan; never touch the "critical" one
+      if (!m || readSys(`${FAN_ZONE}/${f}`) !== 'active') continue;
+      // Every write makes the governor restart the fan, so skip no-ops
+      const file = `${FAN_ZONE}/${m[1]}_temp`;
+      if (readSys(file) !== String(trip * 1000)) fs.writeFileSync(file, String(trip * 1000));
+    }
+    if (fanTimer) clearInterval(fanTimer);
+    fanTimer = null;
+    if (fan.pwm) {
+      let auto = 0;
+      const regulate = () => {
+        const temp = Number(readSys(FAN_ZONE + '/temp')) / 1000;
+        auto = fanStepFor(temp, temperature, auto, fan.max);
+        const step = Math.max(auto, Math.min(minStep, fan.max));
+        const current = Number(readSys(fan.dir + '/cur_state'));
+        // While the kernel's emergency cooling is active, only ever speed up
+        if (step === current || (step < current && temp > FAN_TEMP_MAX - FAN_TEMP_HYST)) return;
+        fs.writeFileSync(fan.dir + '/cur_state', String(step));
+        log('[Fan] step ' + current + ' -> ' + step + ' at ' + temp.toFixed(1) + ' °C');
+      };
+      regulate();
+      fanTimer = setInterval(() => {
+        try { regulate(); } catch (e) {
+          log('[Fan] regulation stopped: ' + e.message);
+          clearInterval(fanTimer);
+          fanTimer = null;
+        }
+      }, 3000);
+    }
+    log('[Fan] temperature=' + temperature + ' level=' + minStep);
+    return { temperature, level: minStep };
+  } catch (e) {
+    log('[Fan] failed: ' + e.message + (e.code === 'EACCES'
+      ? ' (no write access to the fan in sysfs: see "Case fan" in the README)' : ''));
+    return null;
+  }
+}
+
 async function collectSensors() {
   const sensors = [];
 
@@ -340,6 +450,18 @@ async function collectSensors() {
         });
       }
     } catch (e) {}
+
+    const fanSpeed = readFanSpeed();
+    if (fanSpeed !== null) {
+      sensors.push({
+        unique_id: 'fan_running', state: fanSpeed > 0, type: 'binary_sensor',
+        name: 'Fan', icon: 'mdi:fan', device_class: 'running',
+      });
+      sensors.push({
+        unique_id: 'fan_speed', state: fanSpeed, type: 'sensor',
+        name: 'Fan Speed', icon: 'mdi:fan', unit_of_measurement: '%',
+      });
+    }
 
     // CPU Usage
     try {
@@ -695,7 +817,9 @@ function loadDashboard() {
     authInjected = true;
 
     const token = auth.getAccessToken() || config.token;
-    const expires = Date.now() + 86400000;
+    // Use the token's real expiry: with a fixed 24h the page considers a
+    // long-lived token expired after a day and can no longer reconnect.
+    const expires = Math.max(config.tokenExpires || 0, Date.now() + 86400000);
     const injectCode = [
       '(function() {',
       '  var tokens = {',
@@ -1282,6 +1406,53 @@ function startHealthCheck() {
   log('[Health] Monitor started (interval: ' + (haConnected ? '60s' : '10s') + ')');
 }
 
+// After an outage, wait for the loaded HA page to reconnect by itself. A full
+// reload restarts the whole panel (slideshow, scroll position, cameras), so a
+// single missed ping must not trigger one. An error page, the login page or a
+// frontend that stays disconnected still gets reloaded.
+const DASHBOARD_RECOVERY_TIMEOUT = 45000;
+let dashboardRecovering = false;
+
+async function recoverDashboard() {
+  if (dashboardRecovering) return;
+  dashboardRecovering = true;
+  // The ping exposes half-open sockets the page still believes are connected
+  const probe = `(async () => {
+    const el = document.querySelector('home-assistant');
+    const conn = el && el.hass && el.hass.connection;
+    if (!conn) return 'nopage';
+    if (!conn.connected) return 'waiting';
+    const ok = await Promise.race([
+      conn.ping().then(() => true, () => false),
+      new Promise((res) => setTimeout(() => res(false), 5000)),
+    ]);
+    if (ok) return 'ok';
+    conn.reconnect(true);
+    return 'waiting';
+  })()`;
+  try {
+    const deadline = Date.now() + DASHBOARD_RECOVERY_TIMEOUT;
+    let state = 'waiting';
+    while (Date.now() < deadline) {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      state = await Promise.race([
+        mainWindow.webContents.executeJavaScript(probe, true).catch(() => 'nopage'),
+        new Promise((res) => setTimeout(() => res('hung'), 10000)),
+      ]);
+      if (state === 'ok') {
+        log('[Health] Dashboard reconnected without reload');
+        return;
+      }
+      await new Promise((res) => setTimeout(res, 3000));
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    log('[Health] Dashboard did not reconnect (' + state + '), reloading');
+    loadDashboard();
+  } finally {
+    dashboardRecovering = false;
+  }
+}
+
 async function healthCheckTick() {
   const reachable = await haIsReachable();
   if (reachable && !haConnected) {
@@ -1313,10 +1484,8 @@ async function healthCheckTick() {
       startSensorUpdates();
     }
     
-    // Reload dashboard in Electron
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      loadDashboard();
-    }
+    // HA's frontend reconnects on its own; reload only if it can't
+    recoverDashboard();
     
     // Reconnect WebSocket notifications
     if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
@@ -1704,11 +1873,18 @@ function handleNotificationCommand(message, data) {
       return true;
 
     case 'command_media':
-      // data.media: 'next' | 'previous'. Steps every slideshow card
-      // (HACS ha-media-card, <media-card>) on the shown dashboard, the
-      // same way its arrow keys do. Cards live in nested shadow roots.
-      if ((d.media === 'next' || d.media === 'previous') && mainWindow && !mainWindow.isDestroyed()) {
-        const method = d.media === 'next' ? '_loadNext' : '_loadPrevious';
+      // data.media: 'next' | 'previous' | 'pause' | 'play'. Acts on every
+      // slideshow card (HACS ha-media-card, <media-card>) on the shown
+      // dashboard, the same way its arrow keys and pause button do. Cards
+      // live in nested shadow roots. pause/play only change cards that are
+      // not already in that state, so repeating a command is harmless.
+      if (['next', 'previous', 'pause', 'play'].includes(d.media) && mainWindow && !mainWindow.isDestroyed()) {
+        const act = {
+          next: "if (typeof c._loadNext === 'function') { c._isManualNavigation = true; c._loadNext(); n++; }",
+          previous: "if (typeof c._loadPrevious === 'function') { c._isManualNavigation = true; c._loadPrevious(); n++; }",
+          pause: "if (!c._isPaused && typeof c._setPauseState === 'function') { c._setPauseState(true); c._pauseTimer(); n++; }",
+          play: "if (c._isPaused && typeof c._setPauseState === 'function') { c._setPauseState(false); c._resumeTimer(); n++; }",
+        }[d.media];
         const js = `(() => {
           const found = [];
           const walk = (root) => {
@@ -1719,9 +1895,7 @@ function handleNotificationCommand(message, data) {
           };
           walk(document);
           let n = 0;
-          for (const c of found) {
-            if (typeof c.${method} === 'function') { c._isManualNavigation = true; c.${method}(); n++; }
-          }
+          for (const c of found) { ${act} }
           return n;
         })()`;
         mainWindow.webContents.executeJavaScript(js)
@@ -1755,6 +1929,20 @@ function handleNotificationCommand(message, data) {
       log('[Command] app_update' + (d.tag ? ' ' + d.tag : ' (latest)') + ' from HA');
       performUpdate(updater.sanitizeTag(d.tag), 'ha');
       return true;
+
+    case 'command_fan': {
+      // data.temperature: switch-on temperature in °C
+      // data.level: minimum speed step 1-4 that always runs (0 = automatic)
+      // Persisted, as the kernel falls back to config.txt on every boot.
+      const fan = setFan(d.temperature, d.level);
+      if (fan) {
+        config.fanTemperature = fan.temperature;
+        config.fanLevel = fan.level;
+        saveConfig(config);
+        setTimeout(() => updateSensors(), 5000); // report the new fan state
+      }
+      return true;
+    }
 
     case 'command_update_sensors':
       // Force immediate sensor update
@@ -2531,6 +2719,9 @@ app.whenReady().then(async () => {
   // Detect audio backend for notification sounds
   detectAudioBackend();
 
+  // Re-apply the fan temperature chosen from HA (reset by every boot)
+  if (config.fanTemperature) setFan(config.fanTemperature, config.fanLevel);
+
   // Start push notification server first (needed before device registration)
   startPushServer();
 
@@ -2604,6 +2795,16 @@ app.whenReady().then(async () => {
         webPreferences: { contextIsolation: true, nodeIntegration: false },
       });
       blankWindow.setFullScreen(true);
+      // Wayland (labwc): an unfocusable window is not granted real fullscreen
+      // and gets clipped to the work area, leaving the panel's height of the
+      // dashboard visible at the bottom. Force the full display size again.
+      const cover = () => {
+        if (!blankWindow || blankWindow.isDestroyed()) return;
+        const b = blankWindow.getBounds();
+        if (b.width < width || b.height < height) blankWindow.setBounds({ x: 0, y: 0, width, height });
+      };
+      setTimeout(cover, 300);
+      setTimeout(cover, 1500);
       blankWindow.loadURL('data:text/html,<html><body style="margin:0;background:%23000;overflow:hidden;cursor:none"></body></html>');
       blankWindow.on('closed', () => { blankWindow = null; });
       log('[DSP] blank overlay shown');
